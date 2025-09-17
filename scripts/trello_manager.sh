@@ -39,11 +39,14 @@ Commands:
   list-lists [board_id]              List open lists on a board (defaults to TRELLO_DEFAULT_BOARD)
   list-cards <list_id>               List open cards in a list
   create-card <list_id> <name> [desc]    Create a card in a list
+  create-list <name> [board_id]        Create a list on a board
+  archive-list <list_id>               Archive a list
   read <card_url_or_id>              Print the card name and description
   add-comment <card_id> <comment>        Add a comment to a card
   move-card <card_id> <list_id>          Move a card to another list
   archive-card <card_id>                 Archive (close) a card
   reopen-card <card_id>                  Reopen a previously archived card
+  update-card <card_id> [opts]         Update a card's name or description (--name, --desc)
   card-info <card_id>                    Show detailed info for a card
   list-board-members [board_id]          List members for a board (defaults to TRELLO_DEFAULT_BOARD)
 
@@ -138,6 +141,29 @@ command_create_card() {
     --data-urlencode "desc=$desc"
 }
 
+command_create_list() {
+  local name="${1:-"".}"
+  local board_id="${2:-"${DEFAULT_BOARD_ID}"}"
+  if [[ -z "$name" || -z "$board_id" ]]; then
+    echo "Usage: trello_manager.sh create-list <name> [board_id]" >&2
+    echo "       (board_id defaults to TRELLO_DEFAULT_BOARD)" >&2
+    exit 1
+  fi
+  trello_post "/lists" \
+    --data-urlencode "name=$name" \
+    --data-urlencode "idBoard=$board_id"
+}
+
+command_archive_list() {
+  local list_id="${1:-"".}"
+  if [[ -z "$list_id" ]]; then
+    echo "Usage: trello_manager.sh archive-list <list_id>" >&2
+    exit 1
+  fi
+  trello_put "/lists/$list_id" \
+    --data-urlencode "closed=true"
+}
+
 command_add_comment() {
   local raw_card="${1:-}" comment="${2:-}"
   if [[ -z "$raw_card" || -z "$comment" ]]; then
@@ -186,6 +212,45 @@ command_reopen_card() {
     --data-urlencode "closed=false"
 }
 
+command_update_card() {
+  local raw_card="${1:-}"
+  shift || true
+  if [[ -z "$raw_card" ]]; then
+    echo "Usage: trello_manager.sh update-card <card_id> [--name <new_name>] [--desc <new_desc>]" >&2
+    exit 1
+  fi
+
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+  
+  local trello_args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name)
+        trello_args+=(--data-urlencode "name=$2")
+        shift
+        ;;
+      --desc)
+        trello_args+=(--data-urlencode "desc=$2")
+        shift
+        ;;
+      *)
+        echo "Unknown argument for update-card: $1" >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  if [[ ${#trello_args[@]} -eq 0 ]]; then
+    echo "Error: Nothing to update. Provide --name and/or --desc." >&2
+    exit 1
+  fi
+
+  trello_put "/cards/$card_id" "${trello_args[@]}"
+}
+
+
 command_card_info() {
   local raw_card="${1:-}"
   if [[ -z "$raw_card" ]]; then
@@ -195,7 +260,7 @@ command_card_info() {
   local card_id
   card_id="$(extract_card_id "$raw_card")"
   trello_get "/cards/$card_id" \
-    --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard" \
+    --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard,closed" \
     --data-urlencode "members=true" \
     --data-urlencode "member_fields=fullName,username"
 }
@@ -241,11 +306,14 @@ case "$COMMAND" in
   list-lists) command_list_lists "$@" ;;
   list-cards) command_list_cards "$@" ;;
   create-card) command_create_card "$@" ;;
+  create-list) command_create_list "$@" ;;
+  archive-list) command_archive_list "$@" ;;
   read) command_read "$@" ;;
   add-comment) command_add_comment "$@" ;;
   move-card) command_move_card "$@" ;;
   archive-card) command_archive_card "$@" ;;
   reopen-card) command_reopen_card "$@" ;;
+  update-card) command_update_card "$@" ;;
   card-info) command_card_info "$@" ;;
   list-board-members) command_list_board_members "$@" ;;
   *)
