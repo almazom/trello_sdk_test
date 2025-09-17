@@ -9,7 +9,7 @@
 - [ ] **Phase 2: Test and Implement CRUD**
     - [x] 2.1. **Create:** Write a test for `create-card` and verify it works.
     - [x] 2.2. **Read:** Write a test for the `read` command and verify it works.
-    - [ ] 2.3. **Update (TDD):**
+    - [x] 2.3. **Update (TDD):**
         - [x] 2.3.1. Write a failing test for a new `update-card <card_id> --name <new_name> --desc <new_desc>` command.
         - [x] 2.3.2. Implement the `update-card` command in `trello_manager.sh`.
         - [x] 2.3.3. Run the test again to ensure it passes.
