@@ -49,6 +49,14 @@ Commands:
   update-card <card_id> [opts]         Update a card's name or description (--name, --desc)
   card-info <card_id>                    Show detailed info for a card
   list-board-members [board_id]          List members for a board (defaults to TRELLO_DEFAULT_BOARD)
+  create-checklist <card_id> <name>      Create a checklist on a card
+  add-checklist-item <checklist_id> <name> Add an item to a checklist
+  list-labels [board_id]                List labels on a board (defaults to TRELLO_DEFAULT_BOARD)
+  create-label <name> <color> [board_id] Create a label on a board
+  delete-label <label_id>               Delete a label from the board
+  add-label <card_id> <label_id>        Attach a label to a card
+  remove-label <card_id> <label_id>     Remove a label from a card
+  list-card-labels <card_id>            List labels currently on a card
 
 All commands require `TRELLO_API_KEY` and `TRELLO_TOKEN` to be set, usually via `.env`.
 USAGE
@@ -73,7 +81,8 @@ trello_get() {
 
 trello_post() {
   require_credentials
-  local endpoint="$1"; shift || true
+  local endpoint="$1"
+  shift || true
   curl -sS -X POST "$API_BASE$endpoint" \
     --data-urlencode "key=$API_KEY" \
     --data-urlencode "token=$API_TOKEN" \
@@ -82,8 +91,19 @@ trello_post() {
 
 trello_put() {
   require_credentials
-  local endpoint="$1"; shift || true
+  local endpoint="$1"
+  shift || true
   curl -sS -X PUT "$API_BASE$endpoint" \
+    --data-urlencode "key=$API_KEY" \
+    --data-urlencode "token=$API_TOKEN" \
+    "$@"
+}
+
+trello_delete() {
+  require_credentials
+  local endpoint="$1"
+  shift || true
+  curl -sS -X DELETE "$API_BASE$endpoint" \
     --data-urlencode "key=$API_KEY" \
     --data-urlencode "token=$API_TOKEN" \
     "$@"
@@ -103,7 +123,7 @@ command_board_info() {
     exit 1
   fi
   trello_get "/boards/$board_id" \
-    --data-urlencode "fields=name,desc,url,dateLastActivity"
+    --data-urlencode "fields=id,name,desc,url,dateLastActivity"
 }
 
 command_list_lists() {
@@ -142,8 +162,8 @@ command_create_card() {
 }
 
 command_create_list() {
-  local name="${1:-"".}"
-  local board_id="${2:-"${DEFAULT_BOARD_ID}"}"
+  local name="${1:-}"
+  local board_id="${2:-${DEFAULT_BOARD_ID}}"
   if [[ -z "$name" || -z "$board_id" ]]; then
     echo "Usage: trello_manager.sh create-list <name> [board_id]" >&2
     echo "       (board_id defaults to TRELLO_DEFAULT_BOARD)" >&2
@@ -155,7 +175,7 @@ command_create_list() {
 }
 
 command_archive_list() {
-  local list_id="${1:-"".}"
+  local list_id="${1:-}"
   if [[ -z "$list_id" ]]; then
     echo "Usage: trello_manager.sh archive-list <list_id>" >&2
     exit 1
@@ -214,40 +234,56 @@ command_reopen_card() {
 
 command_update_card() {
   local raw_card="${1:-}"
-  shift || true
   if [[ -z "$raw_card" ]]; then
     echo "Usage: trello_manager.sh update-card <card_id> [--name <new_name>] [--desc <new_desc>]" >&2
     exit 1
   fi
 
+  shift || true
+
   local card_id
   card_id="$(extract_card_id "$raw_card")"
-  
-  local trello_args=()
+  local new_name="" new_desc=""
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --name)
-        trello_args+=(--data-urlencode "name=$2")
-        shift
+        if [[ $# -lt 2 ]]; then
+          echo "Error: --name requires a value" >&2
+          exit 1
+        fi
+        new_name="$2"
+        shift 2
         ;;
       --desc)
-        trello_args+=(--data-urlencode "desc=$2")
-        shift
+        if [[ $# -lt 2 ]]; then
+          echo "Error: --desc requires a value" >&2
+          exit 1
+        fi
+        new_desc="$2"
+        shift 2
         ;;
       *)
         echo "Unknown argument for update-card: $1" >&2
         exit 1
         ;;
     esac
-    shift
   done
 
-  if [[ ${#trello_args[@]} -eq 0 ]]; then
-    echo "Error: Nothing to update. Provide --name and/or --desc." >&2
+  if [[ -z "$new_name" && -z "$new_desc" ]]; then
+    echo "Error: update-card requires at least one of --name or --desc" >&2
     exit 1
   fi
 
-  trello_put "/cards/$card_id" "${trello_args[@]}"
+  local -a payload=()
+  if [[ -n "$new_name" ]]; then
+    payload+=(--data-urlencode "name=$new_name")
+  fi
+  if [[ -n "$new_desc" ]]; then
+    payload+=(--data-urlencode "desc=$new_desc")
+  fi
+
+  trello_put "/cards/$card_id" "${payload[@]}"
 }
 
 
@@ -282,8 +318,93 @@ command_read() {
     --data-urlencode "members=false" | CARD_ORIGINAL="$raw_card" python3 "$SCRIPT_DIR/trello_card_parser.py"
 }
 
+command_create_checklist() {
+  local raw_card="${1:-}" name="${2:-}"
+  if [[ -z "$raw_card" || -z "$name" ]]; then
+    echo "Usage: trello_manager.sh create-checklist <card_id> <name>" >&2
+    exit 1
+  fi
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+  trello_post "/cards/$card_id/checklists" \
+    --data-urlencode "name=$name"
+}
 
+command_add_checklist_item() {
+  local checklist_id="${1:-}" name="${2:-}"
+  if [[ -z "$checklist_id" || -z "$name" ]]; then
+    echo "Usage: trello_manager.sh add-checklist-item <checklist_id> <name>" >&2
+    exit 1
+  fi
+  trello_post "/checklists/$checklist_id/checkItems" \
+    --data-urlencode "name=$name"
+}
 
+command_list_labels() {
+  local board_id="${1:-${DEFAULT_BOARD_ID}}"
+  if [[ -z "$board_id" ]]; then
+    echo "Usage: trello_manager.sh list-labels <board_id>" >&2
+    echo "       (or set TRELLO_DEFAULT_BOARD in .env)" >&2
+    exit 1
+  fi
+  trello_get "/boards/$board_id/labels"
+}
+
+command_create_label() {
+  local name="${1:-}" color="${2:-}" board_id="${3:-${DEFAULT_BOARD_ID}}"
+  if [[ -z "$name" || -z "$color" || -z "$board_id" ]]; then
+    echo "Usage: trello_manager.sh create-label <name> <color> [board_id]" >&2
+    echo "       (board_id defaults to TRELLO_DEFAULT_BOARD)" >&2
+    exit 1
+  fi
+  trello_post "/labels" \
+    --data-urlencode "name=$name" \
+    --data-urlencode "color=$color" \
+    --data-urlencode "idBoard=$board_id"
+}
+
+command_delete_label() {
+  local label_id="${1:-}"
+  if [[ -z "$label_id" ]]; then
+    echo "Usage: trello_manager.sh delete-label <label_id>" >&2
+    exit 1
+  fi
+  trello_delete "/labels/$label_id"
+}
+
+command_add_label() {
+  local raw_card="${1:-}" label_id="${2:-}"
+  if [[ -z "$raw_card" || -z "$label_id" ]]; then
+    echo "Usage: trello_manager.sh add-label <card_id> <label_id>" >&2
+    exit 1
+  fi
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+  trello_post "/cards/$card_id/idLabels" \
+    --data-urlencode "value=$label_id"
+}
+
+command_remove_label() {
+  local raw_card="${1:-}" label_id="${2:-}"
+  if [[ -z "$raw_card" || -z "$label_id" ]]; then
+    echo "Usage: trello_manager.sh remove-label <card_id> <label_id>" >&2
+    exit 1
+  fi
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+  trello_delete "/cards/$card_id/idLabels/$label_id"
+}
+
+command_list_card_labels() {
+  local raw_card="${1:-}"
+  if [[ -z "$raw_card" ]]; then
+    echo "Usage: trello_manager.sh list-card-labels <card_id>" >&2
+    exit 1
+  fi
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+  trello_get "/cards/$card_id/labels"
+}
 
 command_list_board_members() {
   local board_id="${1:-${DEFAULT_BOARD_ID}}"
@@ -300,25 +421,33 @@ COMMAND="${1:-help}"
 shift || true
 
 case "$COMMAND" in
-  help|-h|--help) print_help ;;
-  list-boards) command_list_boards ;;
-  board-info) command_board_info "$@" ;;
-  list-lists) command_list_lists "$@" ;;
-  list-cards) command_list_cards "$@" ;;
-  create-card) command_create_card "$@" ;;
-  create-list) command_create_list "$@" ;;
-  archive-list) command_archive_list "$@" ;;
-  read) command_read "$@" ;;
-  add-comment) command_add_comment "$@" ;;
-  move-card) command_move_card "$@" ;;
-  archive-card) command_archive_card "$@" ;;
-  reopen-card) command_reopen_card "$@" ;;
-  update-card) command_update_card "$@" ;;
-  card-info) command_card_info "$@" ;;
-  list-board-members) command_list_board_members "$@" ;;
-  *)
+  help|-h|--help) print_help ;; 
+  list-boards) command_list_boards ;; 
+  board-info) command_board_info "$@" ;; 
+  list-lists) command_list_lists "$@" ;; 
+  list-cards) command_list_cards "$@" ;; 
+  create-card) command_create_card "$@" ;; 
+  create-list) command_create_list "$@" ;; 
+  archive-list) command_archive_list "$@" ;; 
+  read) command_read "$@" ;; 
+  add-comment) command_add_comment "$@" ;; 
+  move-card) command_move_card "$@" ;; 
+  archive-card) command_archive_card "$@" ;; 
+  reopen-card) command_reopen_card "$@" ;; 
+  update-card) command_update_card "$@" ;; 
+  card-info) command_card_info "$@" ;; 
+  create-checklist) command_create_checklist "$@" ;; 
+  add-checklist-item) command_add_checklist_item "$@" ;; 
+  list-labels) command_list_labels "$@" ;; 
+  create-label) command_create_label "$@" ;; 
+  delete-label) command_delete_label "$@" ;; 
+  add-label) command_add_label "$@" ;; 
+  remove-label) command_remove_label "$@" ;; 
+  list-card-labels) command_list_card_labels "$@" ;; 
+  list-board-members) command_list_board_members "$@" ;; 
+  *) 
     echo "Unknown command: $COMMAND" >&2
     echo "Run 'trello_manager.sh help' for usage." >&2
     exit 1
-    ;;
+    ;; 
 esac

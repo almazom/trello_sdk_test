@@ -76,6 +76,13 @@ Example flows:
   ```bash
   ./scripts/trello_manager.sh add-comment <card_id> "Ready for review."
   ```
+- Manage labels directly from the CLI:
+  ```bash
+  ./scripts/trello_manager.sh create-label "QA Ready" green
+  ./scripts/trello_manager.sh add-label <card_id> <label_id>
+  ./scripts/trello_manager.sh list-card-labels <card_id>
+  ./scripts/trello_manager.sh remove-label <card_id> <label_id>
+  ```
 
 Each command prints the JSON response from Trello so you can chain additional tooling (for example `| jq`).
 

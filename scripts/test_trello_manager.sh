@@ -201,6 +201,67 @@ test_archive_card() {
   assert_equals "$closed_status" "true" "Card should be archived (closed)"
 }
 
+test_label_management() {
+  echo "--- Testing Label Management ---"
+  local board_info
+  board_info=$($TRELLO_MANAGER board-info)
+  local board_id
+  board_id=$(echo "$board_info" | jq -r '.id // empty')
+  if [[ -z "$board_id" ]]; then
+    echo "Fatal: Unable to determine default board id for label tests." >&2
+    exit 1
+  fi
+
+  local label_name="GEMINI Label $(date +%s)"
+  local label_color="lime"
+
+  local created_label
+  created_label=$($TRELLO_MANAGER create-label "$label_name" "$label_color" "$board_id")
+  local label_id
+  label_id=$(echo "$created_label" | jq -r '.id')
+
+  if [[ -z "$label_id" || "$label_id" == "null" ]]; then
+    echo "Fatal: Failed to create label." >&2
+    echo "$created_label" >&2
+    exit 1
+  fi
+
+  local labels_output
+  labels_output=$($TRELLO_MANAGER list-labels "$board_id")
+  assert_contains "$labels_output" "$label_name" "Board labels should include the newly created label"
+
+  local card_name="Label Test Card $(date +%s)"
+  local created_card
+  created_card=$($TRELLO_MANAGER create-card "$TEST_LIST_ID" "$card_name")
+  local card_id
+  card_id=$(echo "$created_card" | jq -r '.id')
+
+  $TRELLO_MANAGER add-label "$card_id" "$label_id" > /dev/null
+
+  local card_labels
+  card_labels=$($TRELLO_MANAGER list-card-labels "$card_id")
+  assert_contains "$card_labels" "$label_name" "Card labels should show the attached label"
+
+  $TRELLO_MANAGER remove-label "$card_id" "$label_id" > /dev/null
+
+  local card_labels_after
+  card_labels_after=$($TRELLO_MANAGER list-card-labels "$card_id")
+  local label_index
+  label_index=$(echo "$card_labels_after" | jq --arg id "$label_id" 'map(.id) | index($id)')
+  assert_equals "$label_index" "null" "Label should be removed from the card"
+
+  $TRELLO_MANAGER delete-label "$label_id" > /dev/null
+
+  local labels_after
+  labels_after=$($TRELLO_MANAGER list-labels "$board_id")
+  local label_present
+  label_present=$(echo "$labels_after" | jq --arg id "$label_id" 'map(.id) | index($id)')
+  assert_equals "$label_present" "null" "Label should be deleted from the board"
+
+  # Cleanup card
+  $TRELLO_MANAGER archive-card "$card_id" > /dev/null
+}
+
 # --- Main Test Runner ---
 main() {
   trap teardown EXIT
@@ -210,6 +271,7 @@ main() {
   test_read_card
   test_update_card
   test_archive_card
+  test_label_management
   report_results
 }
 
