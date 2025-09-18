@@ -41,13 +41,14 @@ Commands:
   create-card <list_id> <name> [desc]    Create a card in a list
   create-list <name> [board_id]        Create a list on a board
   archive-list <list_id>               Archive a list
-  read <card_url_or_id>              Print the card name and description
+  read|show|--read_card [--basic|--simple] <card_url_or_id>  Read card (default: full info with checklists and comments)
   add-comment <card_id> <comment>        Add a comment to a card
   move-card <card_id> <list_id>          Move a card to another list
   archive-card <card_id>                 Archive (close) a card
   reopen-card <card_id>                  Reopen a previously archived card
   update-card <card_id> [opts]         Update a card's name or description (--name, --desc)
-  card-info <card_id>                    Show detailed info for a card
+  card-info|details <card_id>            Show detailed info for a card
+                                    Use --full or --all to include checklists and comments
   list-board-members [board_id]          List members for a board (defaults to TRELLO_DEFAULT_BOARD)
   create-checklist <card_id> <name>      Create a checklist on a card
   add-checklist-item <checklist_id> <name> Add an item to a checklist
@@ -57,6 +58,34 @@ Commands:
   add-label <card_id> <label_id>        Attach a label to a card
   remove-label <card_id> <label_id>     Remove a label from a card
   list-card-labels <card_id>            List labels currently on a card
+
+Examples:
+  # Read a card (default: full info with checklists and comments)
+  trello_manager.sh read ZpTWAoTn
+  trello_manager.sh show ZpTWAoTn
+  trello_manager.sh --read_card https://trello.com/c/ZpTWAoTn
+
+  # Get only basic card info (name + description)
+  trello_manager.sh read --basic ZpTWAoTn
+  trello_manager.sh show --simple ZpTWAoTn
+
+  # Get detailed card information
+  trello_manager.sh details ZpTWAoTn
+  trello_manager.sh card-info ZpTWAoTn
+
+  # Get complete card info with checklists and comments
+  trello_manager.sh details --full ZpTWAoTn
+  trello_manager.sh card-info --all ZpTWAoTn
+
+  # Update a card
+  trello_manager.sh update-card ZpTWAoTn --name "New name" --desc "New description"
+
+  # Move a card between lists
+  trello_manager.sh move-card ZpTWAoTn 68cac21408bd7fc7a05d4efe
+
+  # Add a checklist to a card
+  trello_manager.sh create-checklist ZpTWAoTn "Tasks"
+  trello_manager.sh add-checklist-item <checklist_id> "Task 1"
 
 All commands require `TRELLO_API_KEY` and `TRELLO_TOKEN` to be set, usually via `.env`.
 USAGE
@@ -288,34 +317,93 @@ command_update_card() {
 
 
 command_card_info() {
-  local raw_card="${1:-}"
+  local raw_card="${1:-}" full=""
+  if [[ "$raw_card" == "--full" || "$raw_card" == "--all" ]]; then
+    full="true"
+    raw_card="${2:-}"
+  fi
+
   if [[ -z "$raw_card" ]]; then
-    echo "Usage: trello_manager.sh card-info <card_id>" >&2
+    echo "Usage: trello_manager.sh card-info [--full|--all] <card_id>" >&2
     exit 1
   fi
+
   local card_id
   card_id="$(extract_card_id "$raw_card")"
-  trello_get "/cards/$card_id" \
-    --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard,closed" \
-    --data-urlencode "members=true" \
-    --data-urlencode "member_fields=fullName,username"
+
+  if [[ "$full" == "true" ]]; then
+    # Get all card details including checklists and comments
+    echo "=== CARD DETAILS ==="
+    trello_get "/cards/$card_id" \
+      --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard,closed,due,labels,url" \
+      --data-urlencode "members=true" \
+      --data-urlencode "member_fields=fullName,username" \
+      --data-urlencode "attachments=true" \
+      --data-urlencode "attachment_fields=name,url,date,mimeType" | python3 -m json.tool 2>/dev/null || cat
+
+    echo
+    echo "=== CHECKLISTS ==="
+    trello_get "/cards/$card_id/checklists" | python3 -m json.tool 2>/dev/null || cat
+
+    echo
+    echo "=== COMMENTS AND ACTIONS ==="
+    trello_get "/cards/$card_id/actions" \
+      --data-urlencode "filter=commentCard,updateCard:idList" \
+      --data-urlencode "memberCreator_fields=fullName,username" | python3 -m json.tool 2>/dev/null || cat
+  else
+    # Original behavior - basic card info
+    trello_get "/cards/$card_id" \
+      --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard,closed" \
+      --data-urlencode "members=true" \
+      --data-urlencode "member_fields=fullName,username"
+  fi
 }
 
 command_read() {
-  local raw_card="${1:-}"
+  local raw_card="${1:-}" basic=""
+  if [[ "$raw_card" == "--basic" || "$raw_card" == "--simple" ]]; then
+    basic="true"
+    raw_card="${2:-}"
+  fi
+
   if [[ -z "$raw_card" ]]; then
-    echo "Usage: trello_manager.sh read <card_url_or_id>" >&2
+    echo "Usage: trello_manager.sh read [--basic|--simple] <card_url_or_id>" >&2
+    echo "       (default: full card info with checklists and comments)" >&2
     exit 1
   fi
+
   local card_id
   card_id="$(extract_card_id "$raw_card")"
   if [[ -z "$card_id" ]]; then
     echo "Error: Unable to extract card id from input '$raw_card'" >&2
     exit 1
   fi
-  trello_get "/cards/$card_id" \
-    --data-urlencode "fields=name,desc,shortUrl,dateLastActivity" \
-    --data-urlencode "members=false" | CARD_ORIGINAL="$raw_card" python3 "$SCRIPT_DIR/trello_card_parser.py"
+
+  if [[ "$basic" == "true" ]]; then
+    # Show only basic info (original behavior)
+    trello_get "/cards/$card_id" \
+      --data-urlencode "fields=name,desc,shortUrl,dateLastActivity" \
+      --data-urlencode "members=false" | CARD_ORIGINAL="$raw_card" python3 "$SCRIPT_DIR/trello_card_parser.py"
+  else
+    # Default: show full card info
+    echo "=== CARD DETAILS ==="
+    trello_get "/cards/$card_id" \
+      --data-urlencode "fields=name,desc,shortUrl,dateLastActivity,idList,idBoard,closed,due,labels,url" \
+      --data-urlencode "members=true" \
+      --data-urlencode "member_fields=fullName,username" \
+      --data-urlencode "attachments=true" \
+      --data-urlencode "attachment_fields=name,url,date,mimeType" | python3 -m json.tool 2>/dev/null || cat
+
+    echo
+    echo "=== CHECKLISTS ==="
+    trello_get "/cards/$card_id/checklists" | python3 -m json.tool 2>/dev/null || cat
+
+    echo
+    echo "=== COMMENTS AND ACTIONS ==="
+    trello_get "/cards/$card_id/actions" \
+      --data-urlencode "filter=commentCard,updateCard:idList" \
+      --data-urlencode "memberCreator_fields=fullName,username" | python3 -m json.tool 2>/dev/null || cat
+  fi
 }
 
 command_create_checklist() {
@@ -421,33 +509,33 @@ COMMAND="${1:-help}"
 shift || true
 
 case "$COMMAND" in
-  help|-h|--help) print_help ;; 
-  list-boards) command_list_boards ;; 
-  board-info) command_board_info "$@" ;; 
-  list-lists) command_list_lists "$@" ;; 
-  list-cards) command_list_cards "$@" ;; 
-  create-card) command_create_card "$@" ;; 
-  create-list) command_create_list "$@" ;; 
-  archive-list) command_archive_list "$@" ;; 
-  read) command_read "$@" ;; 
-  add-comment) command_add_comment "$@" ;; 
-  move-card) command_move_card "$@" ;; 
-  archive-card) command_archive_card "$@" ;; 
-  reopen-card) command_reopen_card "$@" ;; 
-  update-card) command_update_card "$@" ;; 
-  card-info) command_card_info "$@" ;; 
-  create-checklist) command_create_checklist "$@" ;; 
-  add-checklist-item) command_add_checklist_item "$@" ;; 
-  list-labels) command_list_labels "$@" ;; 
-  create-label) command_create_label "$@" ;; 
-  delete-label) command_delete_label "$@" ;; 
-  add-label) command_add_label "$@" ;; 
-  remove-label) command_remove_label "$@" ;; 
-  list-card-labels) command_list_card_labels "$@" ;; 
-  list-board-members) command_list_board_members "$@" ;; 
-  *) 
+  help|-h|--help) print_help ;;
+  list-boards) command_list_boards ;;
+  board-info) command_board_info "$@" ;;
+  list-lists) command_list_lists "$@" ;;
+  list-cards) command_list_cards "$@" ;;
+  create-card) command_create_card "$@" ;;
+  create-list) command_create_list "$@" ;;
+  archive-list) command_archive_list "$@" ;;
+  read|show|--read_card) command_read "$@" ;;
+  add-comment) command_add_comment "$@" ;;
+  move-card) command_move_card "$@" ;;
+  archive-card) command_archive_card "$@" ;;
+  reopen-card) command_reopen_card "$@" ;;
+  update-card) command_update_card "$@" ;;
+  card-info|details) command_card_info "$@" ;;
+  create-checklist) command_create_checklist "$@" ;;
+  add-checklist-item) command_add_checklist_item "$@" ;;
+  list-labels) command_list_labels "$@" ;;
+  create-label) command_create_label "$@" ;;
+  delete-label) command_delete_label "$@" ;;
+  add-label) command_add_label "$@" ;;
+  remove-label) command_remove_label "$@" ;;
+  list-card-labels) command_list_card_labels "$@" ;;
+  list-board-members) command_list_board_members "$@" ;;
+  *)
     echo "Unknown command: $COMMAND" >&2
     echo "Run 'trello_manager.sh help' for usage." >&2
     exit 1
-    ;; 
+    ;;
 esac
