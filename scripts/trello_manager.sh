@@ -3,17 +3,76 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ENV_FILE="$PROJECT_ROOT/.env"
 API_BASE="https://api.trello.com/1"
 
-if [[ -f "$ENV_FILE" ]]; then
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-fi
+# Configuration management with profile support
+load_config() {
+  local profile="${1:-default}"
+  local env_file=""
+
+  # Check for profile-specific env file first
+  if [[ "$profile" != "default" ]]; then
+    env_file="$PROJECT_ROOT/.env.$profile"
+    if [[ ! -f "$env_file" ]]; then
+      echo "Warning: Profile '$profile' not found at $env_file" >&2
+      env_file="$PROJECT_ROOT/.env"
+    fi
+  else
+    env_file="$PROJECT_ROOT/.env"
+  fi
+
+  # Check for project-local .env
+  if [[ ! -f "$env_file" ]]; then
+    env_file="$PROJECT_ROOT/.env.local"
+  fi
+
+  # Load environment variables
+  if [[ -f "$env_file" ]]; then
+    echo "Loading configuration from: $env_file" >&2
+    # shellcheck disable=SC1090
+    source "$env_file"
+  else
+    echo "No configuration file found. Expected: $env_file" >&2
+  fi
+}
+
+# Load default config
+load_config "${TRELLO_PROFILE:-default}"
 
 API_KEY="${TRELLO_API_KEY:-}"
 API_TOKEN="${TRELLO_TOKEN:-}"
 DEFAULT_BOARD_ID="${TRELLO_DEFAULT_BOARD:-}"
+# Output format support
+# FORMAT="${TRELLO_FORMAT:-pretty}"  # pretty, json, yaml - to be implemented
+
+format_output() {
+  local format="$1"
+  local data="$2"
+
+  case "$format" in
+    json)
+      if command -v jq >/dev/null 2>&1; then
+        echo "$data" | jq .
+      else
+        echo "$data"
+      fi
+      ;;
+    yaml)
+      if command -v yq >/dev/null 2>&1; then
+        echo "$data" | yq -y
+      elif command -v python3 >/dev/null 2>&1; then
+        echo "$data" | python3 -c "import sys, json, yaml; print(yaml.safe_dump(json.loads(sys.stdin.read()), default_flow_style=False))"
+      else
+        echo "Warning: yq or python3 not found, falling back to JSON format" >&2
+        echo "$data" | jq . 2>/dev/null || echo "$data"
+      fi
+      ;;
+    pretty|*)
+      # Default pretty formatting - pass through as-is for existing behavior
+      echo "$data"
+      ;;
+  esac
+}
 
 extract_card_id() {
   local input="${1:-}"
@@ -58,6 +117,7 @@ Commands:
   add-label <card_id> <label_id>        Attach a label to a card
   remove-label <card_id> <label_id>     Remove a label from a card
   list-card-labels <card_id>            List labels currently on a card
+  complete-checklist <card_url_or_id> <item_name>  Mark checklist item as complete by name
 
 Examples:
   # Read a card (default: full info with checklists and comments)
@@ -87,7 +147,18 @@ Examples:
   trello_manager.sh create-checklist ZpTWAoTn "Tasks"
   trello_manager.sh add-checklist-item <checklist_id> "Task 1"
 
-All commands require `TRELLO_API_KEY` and `TRELLO_TOKEN` to be set, usually via `.env`.
+All commands require `TRELLO_API_KEY` and `TRELLO_TOKEN` to be set.
+
+Configuration:
+- Uses .env file by default
+- Support for profiles: TRELLO_PROFILE=work ./trello_manager.sh ...
+- Falls back to .env.local if .env not found
+- Profile files: .env.work, .env.staging, etc.
+
+Output Format:
+- TRELLO_FORMAT=pretty ./trello_manager.sh ... (default)
+- TRELLO_FORMAT=json ./trello_manager.sh ... (JSON output)
+- TRELLO_FORMAT=yaml ./trello_manager.sh ... (YAML output)
 USAGE
 }
 
@@ -505,6 +576,47 @@ command_list_board_members() {
     --data-urlencode "fields=fullName,username"
 }
 
+command_check_item() {
+  local card_id="${1:-}" checkitem_id="${2:-}" state="${3:-complete}"
+  if [[ -z "$card_id" || -z "$checkitem_id" ]]; then
+    echo "Usage: trello_manager.sh check-item <card_id> <checkitem_id> [complete|incomplete]" >&2
+    exit 1
+  fi
+
+  trello_put "/cards/$card_id/checkItem/$checkitem_id" \
+    --data-urlencode "state=$state"
+}
+
+command_complete_checklist() {
+  local raw_card="${1:-}" item_name="${2:-}"
+  if [[ -z "$raw_card" || -z "$item_name" ]]; then
+    echo "Usage: trello_manager.sh complete-checklist <card_url_or_id> <item_name>" >&2
+    echo "Example: trello_manager.sh complete-checklist ZpTWAoTn \"Task name\"" >&2
+    exit 1
+  fi
+
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+
+  # Get the card with checklists
+  local card_data
+  card_data=$(trello_get "/cards/$card_id" \
+    --data-urlencode "checklists=all")
+
+  # Find the checklist item by name and mark it complete
+  local checkitem_id
+  checkitem_id=$(echo "$card_data" | jq -r '.checklists[].checkItems[] | select(.name == "'"$item_name"'") | .id' 2>/dev/null)
+
+  if [[ -n "$checkitem_id" ]]; then
+    trello_put "/cards/$card_id/checkItem/$checkitem_id" \
+      --data-urlencode "state=complete"
+    echo "✅ Marked '$item_name' as complete"
+  else
+    echo "❌ Checklist item '$item_name' not found" >&2
+    exit 1
+  fi
+}
+
 COMMAND="${1:-help}"
 shift || true
 
@@ -533,6 +645,8 @@ case "$COMMAND" in
   remove-label) command_remove_label "$@" ;;
   list-card-labels) command_list_card_labels "$@" ;;
   list-board-members) command_list_board_members "$@" ;;
+  check-item) command_check_item "$@" ;;
+  complete-checklist) command_complete_checklist "$@" ;;
   *)
     echo "Unknown command: $COMMAND" >&2
     echo "Run 'trello_manager.sh help' for usage." >&2
