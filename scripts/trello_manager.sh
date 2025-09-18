@@ -117,7 +117,11 @@ Commands:
   add-label <card_id> <label_id>        Attach a label to a card
   remove-label <card_id> <label_id>     Remove a label from a card
   list-card-labels <card_id>            List labels currently on a card
+  check-item <card_id> <checkitem_id> [state]     Check/uncheck a checklist item by ID
   complete-checklist <card_url_or_id> <item_name>  Mark checklist item as complete by name
+  uncomplete-checklist <card_url_or_id> <item_name> Mark checklist item as incomplete by name
+  toggle-checklist <card_url_or_id> <item_name>    Toggle checklist item state (complete/incomplete)
+  list-checklist-items <card_url_or_id>            List all checklist items on a card with their status
 
 Examples:
   # Read a card (default: full info with checklists and comments)
@@ -146,6 +150,12 @@ Examples:
   # Add a checklist to a card
   trello_manager.sh create-checklist ZpTWAoTn "Tasks"
   trello_manager.sh add-checklist-item <checklist_id> "Task 1"
+
+  # Manage checklist items
+  trello_manager.sh complete-checklist ZpTWAoTn "Task 1"
+  trello_manager.sh uncomplete-checklist ZpTWAoTn "Task 1"
+  trello_manager.sh toggle-checklist ZpTWAoTn "Task 1"
+  trello_manager.sh list-checklist-items ZpTWAoTn
 
 All commands require `TRELLO_API_KEY` and `TRELLO_TOKEN` to be set.
 
@@ -617,6 +627,100 @@ command_complete_checklist() {
   fi
 }
 
+command_uncomplete_checklist() {
+  local raw_card="${1:-}" item_name="${2:-}"
+  if [[ -z "$raw_card" || -z "$item_name" ]]; then
+    echo "Usage: trello_manager.sh uncomplete-checklist <card_url_or_id> <item_name>" >&2
+    echo "Example: trello_manager.sh uncomplete-checklist ZpTWAoTn \"Task name\"" >&2
+    exit 1
+  fi
+
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+
+  # Get the card with checklists
+  local card_data
+  card_data=$(trello_get "/cards/$card_id" \
+    --data-urlencode "checklists=all")
+
+  # Find the checklist item by name and mark it incomplete
+  local checkitem_id
+  checkitem_id=$(echo "$card_data" | jq -r '.checklists[].checkItems[] | select(.name == "'"$item_name"'") | .id' 2>/dev/null)
+
+  if [[ -n "$checkitem_id" ]]; then
+    trello_put "/cards/$card_id/checkItem/$checkitem_id" \
+      --data-urlencode "state=incomplete"
+    echo "⏪ Marked '$item_name' as incomplete"
+  else
+    echo "❌ Checklist item '$item_name' not found" >&2
+    exit 1
+  fi
+}
+
+command_toggle_checklist() {
+  local raw_card="${1:-}" item_name="${2:-}"
+  if [[ -z "$raw_card" || -z "$item_name" ]]; then
+    echo "Usage: trello_manager.sh toggle-checklist <card_url_or_id> <item_name>" >&2
+    echo "Example: trello_manager.sh toggle-checklist ZpTWAoTn \"Task name\"" >&2
+    exit 1
+  fi
+
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+
+  # Get the card with checklists
+  local card_data
+  card_data=$(trello_get "/cards/$card_id" \
+    --data-urlencode "checklists=all")
+
+  # Find the checklist item by name
+  local checkitem_id current_state
+  checkitem_id=$(echo "$card_data" | jq -r '.checklists[].checkItems[] | select(.name == "'"$item_name"'") | .id' 2>/dev/null)
+  current_state=$(echo "$card_data" | jq -r '.checklists[].checkItems[] | select(.name == "'"$item_name"'") | .state' 2>/dev/null)
+
+  if [[ -n "$checkitem_id" ]]; then
+    if [[ "$current_state" == "complete" ]]; then
+      trello_put "/cards/$card_id/checkItem/$checkitem_id" \
+        --data-urlencode "state=incomplete"
+      echo "⏪ Toggled '$item_name' to incomplete"
+    else
+      trello_put "/cards/$card_id/checkItem/$checkitem_id" \
+        --data-urlencode "state=complete"
+      echo "✅ Toggled '$item_name' to complete"
+    fi
+  else
+    echo "❌ Checklist item '$item_name' not found" >&2
+    exit 1
+  fi
+}
+
+command_list_checklist_items() {
+  local raw_card="${1:-}" checklist_name="${2:-}"
+  if [[ -z "$raw_card" ]]; then
+    echo "Usage: trello_manager.sh list-checklist-items <card_url_or_id> [checklist_name]" >&2
+    echo "Example: trello_manager.sh list-checklist-items ZpTWAoTn \"Tasks\"" >&2
+    exit 1
+  fi
+
+  local card_id
+  card_id="$(extract_card_id "$raw_card")"
+
+  # Get the card with checklists
+  local card_data
+  card_data=$(trello_get "/cards/$card_id" \
+    --data-urlencode "checklists=all")
+
+  if [[ -n "$checklist_name" ]]; then
+    # Show items for specific checklist
+    echo "$card_data" | jq -r '.checklists[] | select(.name == "'"$checklist_name"'") | "Checklist: \(.name)"'
+    echo "$card_data" | jq -r '.checklists[] | select(.name == "'"$checklist_name"'") | .checkItems[] | "  [\(if .state == "complete" then "✓" else " " end)] \(.name)"'
+  else
+    # Show all checklists and items
+    echo "$card_data" | jq -r '.checklists[] | "Checklist: \(.name)"'
+    echo "$card_data" | jq -r '.checklists[] | .checkItems[] | "  [\(if .state == "complete" then "✓" else " " end)] \(.name)"'
+  fi
+}
+
 COMMAND="${1:-help}"
 shift || true
 
@@ -647,6 +751,9 @@ case "$COMMAND" in
   list-board-members) command_list_board_members "$@" ;;
   check-item) command_check_item "$@" ;;
   complete-checklist) command_complete_checklist "$@" ;;
+  uncomplete-checklist) command_uncomplete_checklist "$@" ;;
+  toggle-checklist) command_toggle_checklist "$@" ;;
+  list-checklist-items) command_list_checklist_items "$@" ;;
   *)
     echo "Unknown command: $COMMAND" >&2
     echo "Run 'trello_manager.sh help' for usage." >&2
